@@ -71,6 +71,12 @@ namespace Spindles {
     protected:
         uint32_t _current_pwm_duty = 0;
 
+        // Last level written to the enable pin by update_enable(): 0, 1, or -1 if unknown.
+        volatile int8_t _enable_state = -1;
+
+        // See PWMSpindle.cpp.  Honors disable_with_s0 against the output duty.
+        void update_enable(bool run, uint32_t duty, bool from_isr, bool force);
+
         // Configurable
         uint32_t _pwm_freq = 5000;
 

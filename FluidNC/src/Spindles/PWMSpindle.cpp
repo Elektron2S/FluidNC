@@ -8,6 +8,7 @@
 #include "PWMSpindle.h"
 #include "System.h"  // sys
 #include "GCode.h"   // gc_state.modal
+#include "EnableLogic.h"
 
 // ======================= PWM ==============================
 /*
@@ -31,6 +32,7 @@ namespace Spindles {
 
         _current_state    = SpindleState::Disable;
         _current_pwm_duty = 0;
+        _enable_state     = -1;  // unknown, so the first update always writes the pin
 
         _enable_pin.setAttr(Pin::Attr::Output);
         _direction_pin.setAttr(Pin::Attr::Output);
@@ -44,9 +46,32 @@ namespace Spindles {
         config_message();
     }
 
+    // Drives the enable pin from the run state and the duty being output.
+    // With disable_with_s0 the pin follows "duty != 0", so a laser PSU "fire"
+    // input is released for rapids, blank raster runs and S0 moves.
+    // IRAM-safe: no logging, no allocation, one cached compare, and the pin is
+    // only written when its level actually changes.
+    void IRAM_ATTR PWM::update_enable(bool run, uint32_t duty, bool from_isr, bool force) {
+        bool en = pwmEnableLevel(run, _disable_with_zero_speed, duty, sys.spindle_speed() == 0, !from_isr);
+        if (!force && int8_t(en) == _enable_state) {
+            return;
+        }
+        _enable_state = int8_t(en);
+        _enable_pin.synchronousWrite(en);
+    }
+
     void IRAM_ATTR PWM::setSpeedfromISR(uint32_t dev_speed) {
-        set_enable(gc_state.modal.spindle != SpindleState::Disable);
-        set_output(dev_speed);
+        bool run = gc_state.modal.spindle != SpindleState::Disable;
+        // Order matters for the laser: power the PWM up before asserting enable,
+        // and release enable before dropping the PWM, so the beam never appears
+        // with a stale duty.  When enable does not change, the order is moot.
+        if (dev_speed != 0) {
+            set_output(dev_speed);
+            update_enable(run, dev_speed, true, false);
+        } else {
+            update_enable(run, dev_speed, true, false);
+            set_output(dev_speed);
+        }
     }
 
     // XXX this is the same as OnOff::setState so it might be possible to combine them
@@ -78,7 +103,9 @@ namespace Spindles {
             set_output(dev_speed);
         }
 
-        set_enable(state != SpindleState::Disable);
+        // Not from the ISR, so the programmed S can be consulted too, and the pin is
+        // always written (a previous M5/alarm path may have touched it).
+        update_enable(state != SpindleState::Disable, dev_speed, false, true);
         spindleDelay(state, speed);
     }
 
@@ -102,6 +129,7 @@ namespace Spindles {
 
     void PWM::deinit() {
         stop();
+        _enable_state = -1;
         _output_pin.setAttr(Pin::Attr::Input);
         _enable_pin.setAttr(Pin::Attr::Input);
         _direction_pin.setAttr(Pin::Attr::Input);

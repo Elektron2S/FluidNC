@@ -16,7 +16,7 @@ Add to `config.yaml` (top level):
 laser_bytecode: true
 ```
 
-The machine must have a laser spindle (`Laser:` section; FluidNC's
+The machine must have a laser spindle (see §10 for CO2 PSU wiring; `Laser:` section; FluidNC's
 "rate adjusted" spindle). With `laser_bytecode` off (the default) a frame line is
 passed to the G-code parser, which rejects it (`error:20` or similar), so
 nothing changes for existing users. A host can probe support by sending a NOP
@@ -185,3 +185,64 @@ During a file job (`$SD/Run`) any frame error raises the usual G-code-error alar
   1-bit/dithered images (fewer runs) or a coarser pitch. Per-pixel power inside
   one planner block is a possible future extension (version 2).
 * X/Y only. No arcs (send `G2/G3` as G-code, or segment on the host).
+
+## 10. Wiring and config for a CO2 laser PSU (MKS DLC32 v2.1)
+
+A typical CO2 PSU has two control inputs: **IN** (power level, 0-5 V or PWM)
+and **L** (fire / laser enable, **active low**). FLB works with the normal
+FluidNC `Laser:` spindle; nothing bytecode-specific is configured here.
+
+| PSU | DLC32 v2.1 | Notes |
+| --- | --- | --- |
+| IN | `output_pin: gpio.32` (laser PWM header) | 3.3 V PWM; the PSU must accept 3.3 V PWM or use an RC filter / level shifter as its manual requires |
+| L | `enable_pin: gpio.25` (LCD header) via NPN transistor or optocoupler | GPIO high → transistor on → L pulled low (fire). Check the polarity of your stage; add `:low` to the pin if your stage inverts the other way |
+| GND | GND | common ground with the PSU's signal ground |
+
+The gpio.25 choice is an example; use any free output pin and verify it
+against your board's schematic and the pin assignments in your `config.yaml`
+(the LCD header pins are shared with the display). Do not drive L directly from a
+GPIO unless the PSU's L input is specified for 3.3 V logic and the current is low.
+
+```yaml
+laser_bytecode: true      # enable FLB lines (this document)
+
+Laser:
+  output_pin: gpio.32     # -> PSU IN
+  enable_pin: gpio.25     # -> NPN/optocoupler -> PSU L (active low at the PSU)
+  pwm_hz: 5000
+  speed_map: 0=0% 1000=100%   # S0 must map to duty 0 for disable_with_s0
+  disable_with_s0: true   # release enable whenever the output power is 0
+  s0_with_disable: true   # M5 also forces S0
+  off_on_alarm: true
+```
+
+### What `disable_with_s0` does with the Laser spindle
+
+With `disable_with_s0: true`, `enable_pin` (L) follows the power actually being
+output, not just M3/M4/M5:
+
+* **M4 (use this)**: the stepper loads a new laser power at the start of every
+  planner segment. If that power is 0 (rapids, the blank gaps and overscan of a
+  raster row, S0 moves) L is released; if it is above 0, L is asserted. The
+  PWM is raised *before* L is asserted and L is released *before* the PWM is
+  lowered, so the beam is never on with a stale duty. This happens identically
+  for G-code and for FLB lines, because both go through the same planner.
+* **M3 / S changes outside motion**: L is asserted only if the mapped duty and
+  the programmed S are both non-zero.
+* **M5**: L is always released.
+* With `disable_with_s0: false` (default) nothing changes: L stays asserted
+  for as long as the spindle is on (M3/M4), and only IN goes to 0.
+
+Timing caveats:
+
+* Enable is switched from the step ISR at segment boundaries, the same moment
+  the PWM duty changes, so there is no extra jitter. A GPIO write takes well under a
+  microsecond; the dominant delays are the transistor/optocoupler (typically
+  5-50 µs, slower for cheap optocouplers) and the PSU's own response to L
+  (CO2 PSUs are usually 10-100 µs rise, tens of µs fall). Blank gaps shorter than
+  that may never fully turn the beam off, or lose the first part of a short burn.
+* This is why raster rows should keep the overscan (see §5) and why runs of a
+  few pixels at high speed may not follow the image exactly; gating with L is
+  not faster than the PSU.
+* The PWM duty is also still 0 during blank runs, so with L gated and IN at 0
+  you get two independent "off" signals; either one alone is safe.

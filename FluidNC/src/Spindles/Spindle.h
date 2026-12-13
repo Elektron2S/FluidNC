@@ -171,6 +171,12 @@ namespace Spindles {
             // @tuning typical
             // When true, commanding S0 (zero speed) also disables the spindle, the same as
             // M5 -- by default, only M5 itself disables it.
+            // For PWM and Laser spindles the enable_pin follows the output actually being
+            // produced: it is released whenever the PWM duty is 0 (including, in M4 laser
+            // mode, rapids, blank raster runs and S0 moves, switched per planner segment
+            // from the step ISR) and asserted whenever it is nonzero. Use it with a laser
+            // power supply whose "fire" input is wired to enable_pin. If speed_map gives
+            // S0 a nonzero duty, enable stays asserted in M4 mode.
             handler.item("disable_with_s0", _disable_with_zero_speed);
         }
 
