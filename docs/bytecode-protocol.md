@@ -31,9 +31,15 @@ A frame is one text line:
 ```
 
 * Standard base64 alphabet (`A-Z a-z 0-9 + /`), `=` padding optional.
-* Max line length is FluidNC's 255 characters, so a frame is at most
-  **190 binary bytes** (254 base64 characters after the `>`; the
-  firmware accepts up to 200 bytes but only 190 fit in a line).
+* Max line length: FluidNC's line buffer holds 254 characters
+  (`Channel::maxLine` is 255 including the terminating NUL, and
+  `Channel::lineComplete()` stores a character only while
+  `_linelen < maxLine - 1`; anything longer is silently dropped). So a
+  frame line (`>` + base64) is at most **253 characters**, and a frame is at
+  most **189 binary bytes** (252 base64 characters after the `>`, padded or
+  not). 190 bytes would be 256 base64 characters padded (254 unpadded), i.e.
+  a 255-257 character line, which gets truncated. The firmware decoder
+  accepts up to 200 bytes, but only 189 can arrive intact on a line.
 * Because a frame is a normal line, **nothing about the connection changes**:
   - It works on every channel: USB/UART serial, telnet (port 23), WebSocket,
     Bluetooth, and **from a file on the SD card / LocalFS** (`$SD/Run`), since

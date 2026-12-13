@@ -188,3 +188,54 @@ TEST(Bytecode, RasterMapEndpoints) {
     EXPECT_EQ(rr[1].second, 200);
     EXPECT_EQ(rr[2].second, 800);
 }
+
+namespace {
+    // What Channel::lineComplete() delivers: at most maxLine - 1 = 254 characters,
+    // anything beyond is silently dropped (Channel.cpp).
+    std::string throughLineBuffer(std::string line) {
+        if (line.size() > 254) {
+            line.resize(254);
+        }
+        return line;
+    }
+
+    // Frame of exactly total bytes: NOPs between header and CRC.
+    std::string nopFrame(size_t total, uint16_t seq) {
+        std::vector<uint8_t> body = { 1, uint8_t(seq), uint8_t(seq >> 8) };
+        body.resize(total - 2, 0x00);
+        return encodeLine(body);
+    }
+}
+
+TEST(Bytecode, MaxLineFrameFitsLineBuffer) {
+    Frame f;
+    std::string line = nopFrame(189, 7);  // largest frame that fits a line
+    EXPECT_EQ(line.size(), 253u);
+    EXPECT_EQ(throughLineBuffer(line), line);
+    ASSERT_EQ(decodeLine(line.c_str(), f), Status::Ok);
+    EXPECT_EQ(f.bytes.size(), 189u);
+    EXPECT_EQ(f.instrs.size(), 184u);
+}
+
+TEST(Bytecode, OverLongLineTruncatedByLineBufferIsRejected) {
+    Frame f;
+    // 190 bytes: 256 base64 chars padded (254 unpadded) -> 255..257-char lines,
+    // which the 254-char line buffer cuts down; the remains must not decode.
+    std::string unpadded = nopFrame(190, 7);  // test encoder emits no padding
+    EXPECT_EQ(unpadded.size(), 255u);
+    std::string padded = unpadded + "=";  // 190 = 63*3 + 1 bytes -> two '=' of padding
+    padded += "=";
+    EXPECT_EQ(padded.size(), 257u);
+    for (const std::string& sent : { padded, unpadded }) {
+        std::string got = throughLineBuffer(sent);
+        EXPECT_LT(got.size(), sent.size());
+        Status st = decodeLine(got.c_str(), f);
+        EXPECT_EQ(st, Status::BadBase64) << sent;  // 253 base64 chars: length % 4 == 1
+        EXPECT_TRUE(f.instrs.empty());
+    }
+    for (size_t total : { size_t(191), size_t(192) }) {
+        std::string got = throughLineBuffer(nopFrame(total, 7));
+        EXPECT_NE(decodeLine(got.c_str(), f), Status::Ok) << total;
+        EXPECT_TRUE(f.instrs.empty());
+    }
+}

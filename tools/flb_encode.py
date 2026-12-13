@@ -18,7 +18,8 @@ import sys
 
 MARKER = ">"
 VERSION = 1
-MAX_FRAME = 190  # binary bytes that fit in one 255-character line
+MAX_FRAME = 189  # binary bytes that fit in one line: '>' + 252 base64 chars = 253 chars
+MAX_LINE = 253   # FluidNC keeps 254 chars per line (maxLine 255 incl. NUL); 253 leaves one spare
 
 OP_NOP, OP_FEED, OP_POWER, OP_RAPID_REL, OP_LINE_REL, OP_LINE_REL_P = 0x00, 0x01, 0x02, 0x03, 0x04, 0x05
 OP_RAPID_ABS, OP_LINE_ABS, OP_RASTER_MAP, OP_RASTER8, OP_RASTER1, OP_RASTER_RLE = 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B
@@ -215,9 +216,18 @@ def selftest():
     for name, line in example_lines().items():
         v, seq, ops = decode(line)
         assert v == VERSION, name
-        assert len(line) <= 255, name
+        assert len(line) <= MAX_LINE, name
     job = sample_job()
-    assert all(len(l) <= 255 for l in job)
+    assert all(len(l) <= MAX_LINE for l in job)
+    # The largest allowed frame must fit a line, with and without padding
+    big = frame(7, bytes([OP_NOP]) * (MAX_FRAME - 5))
+    assert len(big) <= MAX_LINE, len(big)
+    assert len(big.rstrip("=")) <= MAX_LINE
+    try:
+        frame(8, bytes([OP_NOP]) * (MAX_FRAME - 4))
+        raise AssertionError("frame over MAX_FRAME accepted")
+    except ValueError:
+        pass
     # 8-bit raster of 64 px compresses better than 16 G1 lines per row
     print(f"selftest ok: {len(job)} lines, {sum(len(l) + 1 for l in job)} bytes for sample job")
 

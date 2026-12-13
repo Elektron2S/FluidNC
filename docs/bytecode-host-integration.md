@@ -58,7 +58,7 @@ The cleanest change is an output abstraction for `Emitter`:
 
 - `StartJob`: currently strips everything after `;` and trims lines. Base64
   never contains `;`, so frames pass unchanged; no change needed.
-- `RX_BUFFER = 127` (character counting): a frame can be up to 255 chars, so
+- `RX_BUFFER = 127` (character counting): a frame can be up to 253 chars (189 bytes), so
   with 127 only one frame is in flight (the `in_flight.is_empty()` escape in
   `pump()` lets it through). FluidNC acks one line at a time per channel and
   queues up to ~1 KB more, so raising the limit for FLB jobs to ~512 keeps
@@ -92,7 +92,7 @@ The cleanest change is an output abstraction for `Emitter`:
 
 ## 6. Tests to add on the host
 
-- `flb.rs`: golden vectors; packer never emits a line > 255 chars; raster
+- `flb.rs`: golden vectors; packer never emits a line > 253 chars (189-byte frame); raster
   rows split across frames sum to the original pixel count.
 - `gcode.rs`: for the existing image tests, decode the bytecode output and check
   the burned runs equal those of the G-code path (same `(x0,x1,S)` list).

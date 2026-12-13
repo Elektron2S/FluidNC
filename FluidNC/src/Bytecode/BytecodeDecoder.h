@@ -19,7 +19,7 @@
 namespace Bytecode {
     constexpr char    LineMarker   = '>';
     constexpr uint8_t Version      = 1;
-    constexpr size_t  MaxFrame     = 200;  // binary bytes; a 255-char line holds at most 190
+    constexpr size_t  MaxFrame     = 200;  // binary bytes; a line holds at most 189 (254-char line buffer)
 
     enum class Op : uint8_t {
         Nop       = 0x00,
