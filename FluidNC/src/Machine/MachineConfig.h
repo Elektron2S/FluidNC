@@ -127,6 +127,7 @@ namespace Machine {
         float _junctionDeviation = 0.01f;
         bool  _verboseErrors     = true;
         bool  _reportInches      = false;
+        bool  _laserBytecode     = false;  // accept FLB laser bytecode lines (docs/bytecode-protocol.md)
 
         int32_t _planner_blocks = 16;
 

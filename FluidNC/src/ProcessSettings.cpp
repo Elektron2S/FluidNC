@@ -28,6 +28,7 @@
 #include "Driver/backtrace.h"     // backtrace_get(), etc.
 #include "FileCommands.h"         // make_file_commands()
 #include "Job.h"                  // Job::active()
+#include "Bytecode/BytecodeExec.h"  // Bytecode::execute()
 
 #include "FluidPath.h"
 #include "HashFS.h"
@@ -1395,6 +1396,14 @@ Error execute_line(const char* line, Channel& channel, AuthenticationLevel auth_
     // Everything else is gcode. Block if in an alarm state or jog mode.
     if (state_is(State::Alarm) || state_is(State::Critical) || state_is(State::ConfigAlarm) || state_is(State::Jog)) {
         return Error::SystemGcLock;
+    }
+    if (line[0] == '>' && Bytecode::enabled()) {
+        // FluidNC Laser Bytecode frame (docs/bytecode-protocol.md)
+        Error result = Bytecode::execute(line, channel);
+        if (result != Error::Ok && result != Error::Reset && Job::active()) {
+            send_alarm(ExecAlarm::GCodeError);
+        }
+        return result;
     }
     Error result = gc_execute_line(line, channel);
     if (result != Error::Ok && result != Error::Reset && result != Error::Deferred) {

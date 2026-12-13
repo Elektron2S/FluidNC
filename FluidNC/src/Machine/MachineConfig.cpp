@@ -136,6 +136,15 @@ namespace Machine {
         // only affects reporting, not how input values in the GCode/config are interpreted.
         handler.item("report_inches", _reportInches);
 
+        // @config laser_bytecode
+        // @default false
+        // @tuning typical
+        // Accepts FluidNC Laser Bytecode (FLB) frames - lines starting with '>' that
+        // carry base64-encoded, CRC-checked binary laser moves and raster rows - in
+        // addition to GCode, on every channel.  Needs a laser spindle.  See
+        // docs/bytecode-protocol.md.
+        handler.item("laser_bytecode", _laserBytecode);
+
         // @config enable_parking_override_control
         // @default false
         // @tuning typical
