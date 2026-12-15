@@ -65,6 +65,8 @@ namespace Spindles {
         void           stop() { setState(SpindleState::Disable, 0); }
         virtual void   config_message() = 0;
         virtual bool   isRateAdjusted();
+        virtual bool   isFixedPwm() const { return false; }
+        virtual void   prechargePwm(SpindleSpeed speed) {}
         virtual tool_t get_current_tool_num() { return _current_tool; }
         // channel: the channel whose command line (M6, M61) triggered this
         // call, threaded down to a macro/ATC that may run asynchronously so

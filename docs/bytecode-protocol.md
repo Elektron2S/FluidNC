@@ -213,42 +213,44 @@ GPIO unless the PSU's L input is specified for 3.3 V logic and the current is lo
 laser_bytecode: true      # enable FLB lines (this document)
 
 Laser:
-  output_pin: gpio.32     # -> PSU IN
-  enable_pin: gpio.25     # -> NPN/optocoupler -> PSU L (active low at the PSU)
+  output_pin: gpio.32     # -> PSU IN (fixed PWM power level)
+  enable_pin: gpio.25     # -> NPN/optocoupler -> PSU L (active low at the PSU, fast fire gate)
   pwm_hz: 5000
-  speed_map: 0=0% 1000=100%   # S0 must map to duty 0 for disable_with_s0
-  disable_with_s0: true   # release enable whenever the output power is 0
+  speed_map: 0=0% 1000=100%   # S0 must map to duty 0
+  fixed_pwm: true         # M2 Nano mode: hold IN at fixed PWM, rapidly fire/gate with L
+  disable_with_s0: true   # also release enable whenever S is 0
   s0_with_disable: true   # M5 also forces S0
   off_on_alarm: true
 ```
 
-### What `disable_with_s0` does with the Laser spindle
+### M2 Nano mode (`fixed_pwm: true`) vs `disable_with_s0`
 
-With `disable_with_s0: true`, `enable_pin` (L) follows the power actually being
-output, not just M3/M4/M5:
+CO2 laser PSUs typically filter **IN** (the PWM/0–5 V power input) with an RC time
+constant of several milliseconds, while **L** (the active-low fire input) switches in
+tens of microseconds. Dropping IN to 0 on every blank raster pixel or rapid discharges
+that filter and starves short high-speed pulses.
 
-* **M4 (use this)**: the stepper loads a new laser power at the start of every
-  planner segment. If that power is 0 (rapids, the blank gaps and overscan of a
-  raster row, S0 moves) L is released; if it is above 0, L is asserted. The
-  PWM is raised *before* L is asserted and L is released *before* the PWM is
-  lowered, so the beam is never on with a stale duty. This happens identically
-  for G-code and for FLB lines, because both go through the same planner.
-* **M3 / S changes outside motion**: L is asserted only if the mapped duty and
-  the programmed S are both non-zero.
-* **M5**: L is always released.
-* With `disable_with_s0: false` (default) nothing changes: L stays asserted
-  for as long as the spindle is on (M3/M4), and only IN goes to 0.
+With `fixed_pwm: true` (requires `enable_pin`; if `enable_pin` is omitted, FluidNC logs
+a config error and falls back to normal PWM):
+
+* **IN (`output_pin`) stays fixed** at the commanded laser power across rapids, blank
+  raster runs, overscans, S0 moves, acceleration ramps (M4 velocity scaling is skipped),
+  and end-of-motion stops. It only changes when a different nonzero power is commanded,
+  and drops to 0 on `M5`, feed hold, reset, or alarm (`off_on_alarm: true`).
+* **L (`enable_pin`) rapidly fires and gates the beam** per planner segment from the
+  step ISR: asserted on burn segments (`S > 0`), released immediately on blank runs,
+  overscans, rapids, `S0` moves, and when motion stops in `M4`.
+* **Pre-charging IN:** `M4 S<n>` and bytecode `POWER` / `RASTER_MAP` (when the planner
+  is idle) pre-charge IN to the target duty while keeping L released, so the PSU's IN
+  filter is already settled before the first pixel fires.
+* **Without `fixed_pwm`** (`fixed_pwm: false`, default) and `disable_with_s0: true`, both
+  IN and L drop to 0 on blank runs and rapids, and M4 velocity-scales IN as usual.
 
 Timing caveats:
 
-* Enable is switched from the step ISR at segment boundaries, the same moment
-  the PWM duty changes, so there is no extra jitter. A GPIO write takes well under a
-  microsecond; the dominant delays are the transistor/optocoupler (typically
-  5-50 µs, slower for cheap optocouplers) and the PSU's own response to L
-  (CO2 PSUs are usually 10-100 µs rise, tens of µs fall). Blank gaps shorter than
-  that may never fully turn the beam off, or lose the first part of a short burn.
-* This is why raster rows should keep the overscan (see §5) and why runs of a
-  few pixels at high speed may not follow the image exactly; gating with L is
-  not faster than the PSU.
-* The PWM duty is also still 0 during blank runs, so with L gated and IN at 0
-  you get two independent "off" signals; either one alone is safe.
+* Enable is switched from the step ISR at segment boundaries (< 1 µs GPIO write), with no
+  PWM register writes when IN is already at the fixed duty. The dominant delays are the
+  transistor/optocoupler (typically 5–50 µs) and the PSU's own response to L (CO2 PSUs
+  are usually 10–100 µs rise, tens of µs fall).
+* Raster rows should still keep overscan (see §5) so the head is at constant speed when L
+  fires across the image.

@@ -19,7 +19,7 @@ namespace Spindles {
 
     void Laser::config_message() {
         log_info(name() << " Ena:" << _enable_pin.name() << " Out:" << _output_pin.name() << " Freq:" << _pwm_freq
-                        << "Hz Period:" << _output_pin.maxDuty() << atc_info());
+                        << "Hz Period:" << _output_pin.maxDuty() << (_fixed_pwm_active ? " FixedPWM" : "") << atc_info());
     }
 
     void Laser::init() {

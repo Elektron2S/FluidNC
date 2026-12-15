@@ -655,7 +655,9 @@ void Stepper::prep_buffer() {
             if (pl_block->spindle != SpindleState::Disable) {
                 float speed = pl_block->spindle_speed;
                 // NOTE: Feed and rapid overrides are independent of PWM value and do not alter laser power/rate.
-                if (st_prep_block->is_pwm_rate_adjusted) {
+                // In fixed_pwm (M2 Nano) mode, output_pin (IN) holds the commanded power while enable_pin (L)
+                // gates the beam on/off per segment, so velocity scaling is skipped.
+                if (st_prep_block->is_pwm_rate_adjusted && !spindle->isFixedPwm()) {
                     speed *= (prep.current_speed * prep.inv_rate);
                     // log_debug("RPM " << rpm);
                     // log_debug("Rates CV " << prep.current_speed << " IV " << prep.inv_rate << " RPM " << rpm);

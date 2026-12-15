@@ -16,6 +16,7 @@
 
 #include "GCode.h"
 #include "MotionControl.h"
+#include "Planner.h"
 #include "Protocol.h"
 #include "System.h"
 #include "State.h"
@@ -129,6 +130,10 @@ namespace Bytecode {
                     break;
                 case Op::Power:
                     gc_state.spindle_speed = float(in.a);
+                    if (in.a > 0 && !state_is(State::CheckMode) && spindle && spindle->isFixedPwm() &&
+                        plan_get_current_block() == nullptr) {
+                        spindle->prechargePwm(uint32_t(in.a));
+                    }
                     break;
                 case Op::RapidRel:
                     err = move(gc_state.position[X_AXIS] + in.a / 1000.0f, gc_state.position[Y_AXIS] + in.b / 1000.0f, true, 0);
@@ -155,6 +160,10 @@ namespace Bytecode {
                 case Op::RasterMap:
                     rasterSMin = in.a;
                     rasterSMax = in.b;
+                    if (in.b > 0 && !state_is(State::CheckMode) && spindle && spindle->isFixedPwm() &&
+                        plan_get_current_block() == nullptr) {
+                        spindle->prechargePwm(uint32_t(in.b));
+                    }
                     break;
                 case Op::Raster8:
                 case Op::Raster1:

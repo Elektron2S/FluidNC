@@ -40,6 +40,14 @@ namespace Spindles {
             // range here (1000-100000 rather than 1-20000000).
             handler.item("pwm_hz", _pwm_freq, 1000, 100000);
 
+            // @config fixed_pwm
+            // @default false
+            // @tuning typical
+            // M2 Nano style laser control (requires enable_pin): keeps output_pin (IN)
+            // at the fixed commanded PWM duty across rapids, blank raster gaps and
+            // acceleration ramps while enable_pin (L) rapidly fires and gates the beam.
+            handler.item("fixed_pwm", _fixed_pwm);
+
             // @default_for speed_map
             // @default 0=0% 255=100%
             // @default_note applied by Laser::init() only when speed_map is left unset
