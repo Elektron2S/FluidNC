@@ -56,7 +56,8 @@ struct plan_block_t {
     // Stored spindle speed data used by spindle overrides and resuming methods.
     SpindleSpeed spindle_speed;  // Block spindle speed. Copied from pl_line_data.
 
-    bool is_jog;
+    bool    is_jog;
+    uint8_t raster_slot;  // 1-based Bytecode::RasterPool slot ID (0 = none)
 };
 
 // Planner data prototype. Must be used when passing new motions to the planner.
@@ -70,6 +71,7 @@ struct plan_line_data_t {
     bool         has_line_number;   // true if an explicit N-word set line_number (N0 is valid and distinct from "no N-word")
     bool         is_jog;            // true if this was generated due to a jog command
     bool         limits_checked;    // true if soft limits already checked
+    uint8_t      raster_slot;       // 1-based Bytecode::RasterPool slot ID (0 = none; cleared once buffered)
 
     // When a move is split into several planner blocks (e.g. clustered spindle-speed
     // segments), each block's target is an interior point of the original command.

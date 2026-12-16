@@ -30,6 +30,8 @@ namespace Spindles {
         void setSpeedfromISR(uint32_t dev_speed) override;
         IsrSpeedFn isr_speed_fn() override;
         void setState(SpindleState state, SpindleSpeed speed) override;
+        bool isFixedPwm() const override { return _fixed_pwm_active; }
+        void prechargePwm(SpindleSpeed speed) override;
         void config_message() override;
         // Configuration handlers:
         void validate() override { Spindle::validate(); }
@@ -57,6 +59,13 @@ namespace Spindles {
             // the hardware supports the whole span, so it's left open.
             handler.item("pwm_hz", _pwm_freq, 1, 20000000);
 
+            // @config fixed_pwm
+            // @default false
+            // @tuning typical
+            // M2 Nano style control (requires enable_pin): keeps output_pin (IN) at the
+            // fixed commanded PWM duty while enable_pin (L) rapidly fires and gates the output.
+            handler.item("fixed_pwm", _fixed_pwm);
+
             // @default_for speed_map
             // @default 0=0% 10000=100%
             // @default_note applied by PWM::init() only when speed_map is left unset
@@ -71,8 +80,16 @@ namespace Spindles {
     protected:
         uint32_t _current_pwm_duty = 0;
 
+        // Last level written to the enable pin by update_enable(): 0, 1, or -1 if unknown.
+        volatile int8_t _enable_state = -1;
+
+        // See PWMSpindle.cpp.  Honors disable_with_s0 against the output duty.
+        void update_enable(bool run, uint32_t duty, bool from_isr, bool force);
+
         // Configurable
-        uint32_t _pwm_freq = 5000;
+        uint32_t _pwm_freq        = 5000;
+        bool     _fixed_pwm       = false;
+        bool     _fixed_pwm_active = false;  // _fixed_pwm && _enable_pin.defined()
 
         void         set_output(uint32_t duty) override;
         void         deinit() override;
