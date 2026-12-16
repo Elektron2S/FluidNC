@@ -185,11 +185,16 @@ During a file job (`$SD/Run`) any frame error raises the usual G-code-error alar
 
 ## 9. Limits
 
-* Planner look-ahead still bounds raster speed for very short runs: with the
-  default `planner_blocks: 16`, 0.1 mm grayscale pixels cannot all run at full
-  speed. Raise `planner_blocks` (e.g. 32–64 on ESP32-S3 with PSRAM), use
-  1-bit/dithered images (fewer runs) or a coarser pitch. Per-pixel power inside
-  one planner block is a possible future extension (version 2).
+* **1-bit and single-power rasters** (`RASTER1`, and binary/single-power
+  `RASTER_RLE` / `RASTER8` ops) execute as a **single planner block** (up to
+  2,048 pixels per block, chunked seamlessly for wider RLE ops) whose bitmap is
+  read directly inside the step ISR, toggling L per motor step with exact
+  integer Bresenham step-to-pixel mapping. High-speed dithered and threshold
+  engraving is therefore **not** bounded by `planner_blocks`.
+* **Multi-level grayscale rasters** (`RASTER8` / `RASTER_RLE` with 2+ distinct
+  nonzero power levels) still plan one block per equal-power run, so planner
+  look-ahead can bound speed on very short runs; raise `planner_blocks` (e.g.
+  32–64) or use a coarser pitch when engraving high-speed grayscale.
 * X/Y only. No arcs (send `G2/G3` as G-code, or segment on the host).
 
 ## 10. Wiring and config for a CO2 laser PSU (MKS DLC32 v2.1)
@@ -237,9 +242,13 @@ a config error and falls back to normal PWM):
   raster runs, overscans, S0 moves, acceleration ramps (M4 velocity scaling is skipped),
   and end-of-motion stops. It only changes when a different nonzero power is commanded,
   and drops to 0 on `M5`, feed hold, reset, or alarm (`off_on_alarm: true`).
-* **L (`enable_pin`) rapidly fires and gates the beam** per planner segment from the
-  step ISR: asserted on burn segments (`S > 0`), released immediately on blank runs,
-  overscans, rapids, `S0` moves, and when motion stops in `M4`.
+* **L (`enable_pin`) rapidly fires and gates the beam** from the step ISR: for
+  1-bit (`RASTER1`) and single-power (`RASTER_RLE` / `RASTER8`) raster ops, the
+  row executes as a single planner block and the step ISR reads the packed
+  bitmap directly on every physical motor step, toggling L only on pixel
+  transitions. For vector moves and multi-level grayscale runs, L switches at
+  segment boundaries (asserted when `S > 0`, released on blank runs, overscans,
+  rapids, `S0` moves, and when motion stops in `M4`).
 * **Pre-charging IN:** `M4 S<n>` and bytecode `POWER` / `RASTER_MAP` (when the planner
   is idle) pre-charge IN to the target duty while keeping L released, so the PSU's IN
   filter is already settled before the first pixel fires.
@@ -248,9 +257,11 @@ a config error and falls back to normal PWM):
 
 Timing caveats:
 
-* Enable is switched from the step ISR at segment boundaries (< 1 µs GPIO write), with no
-  PWM register writes when IN is already at the fixed duty. The dominant delays are the
-  transistor/optocoupler (typically 5–50 µs) and the PSU's own response to L (CO2 PSUs
-  are usually 10–100 µs rise, tens of µs fall).
+* Enable is switched directly from the step ISR (< 1 µs GPIO write), with no
+  PWM register writes when IN is already at the fixed duty. For single-block
+  bitmap rasters, pixel-to-step alignment is exact to a single motor step across
+  AMASS levels and segment boundaries. The dominant delays are the
+  transistor/optocoupler (typically 5–50 µs) and the PSU's own response to L
+  (CO2 PSUs are usually 10–100 µs rise, tens of µs fall).
 * Raster rows should still keep overscan (see §5) so the head is at constant speed when L
   fires across the image.

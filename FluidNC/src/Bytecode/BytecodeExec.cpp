@@ -13,6 +13,7 @@
 
 #include "Bytecode/BytecodeExec.h"
 #include "Bytecode/BytecodeDecoder.h"
+#include "Bytecode/RasterStream.h"
 
 #include "GCode.h"
 #include "MotionControl.h"
@@ -41,7 +42,10 @@ namespace Bytecode {
     }
 
     // Plan one straight move to target (machine coordinates, mm) for X/Y.
-    static Error move(float x, float y, bool rapid, float sValue) {
+    // If rasterSlot is non-zero (1-based RasterPool ID), the step ISR toggles the
+    // laser per motor step according to that slot's 1-bit bitmap and releases it
+    // when the block completes.
+    static Error move(float x, float y, bool rapid, float sValue, uint8_t rasterSlot = 0) {
         float target[MAX_N_AXIS];
         copyAxes(target, gc_state.position);
         target[X_AXIS] = x;
@@ -53,23 +57,35 @@ namespace Bytecode {
             pl.line_number = gc_state.line_number;
             pl.spindle     = gc_state.modal.spindle;
             pl.coolant     = gc_state.modal.coolant;
+            pl.raster_slot = rasterSlot;
             if (rapid) {
                 pl.motion.rapidMotion = 1;
                 pl.spindle_speed      = 0;  // laser off on rapids, as for G0 in laser mode
             } else {
                 if (gc_state.feed_rate <= 0) {
+                    if (rasterSlot != 0) {
+                        rasterPool().release(rasterSlot);
+                    }
                     return Error::GcodeUndefinedFeedRate;
                 }
                 pl.feed_rate     = gc_state.feed_rate;
                 pl.spindle_speed = sValue;
             }
-            if (!mc_linear(target, &pl, gc_state.position)) {
+            bool ok = mc_linear(target, &pl, gc_state.position);
+            if (pl.raster_slot != 0) {
+                // mc_linear failed, aborted, or dropped a zero-step block before buffering
+                rasterPool().release(pl.raster_slot);
+                pl.raster_slot = 0;
+            }
+            if (!ok) {
                 // invalid_line() has already raised the soft-limit alarm, if any
                 return sys.abort() ? Error::Reset : Error::SoftLimitError;
             }
             if (sys.abort()) {
                 return Error::Reset;
             }
+        } else if (rasterSlot != 0) {
+            rasterPool().release(rasterSlot);
         }
         copyAxes(gc_state.position, target);
         return Error::Ok;
@@ -82,7 +98,57 @@ namespace Bytecode {
     static Error raster(const Instr& in) {
         int   axis  = (in.flags & RasterAxisY) ? Y_AXIS : X_AXIS;
         float pitch = in.a / 1000.0f * ((in.flags & RasterReverse) ? -1.0f : 1.0f);
-        Error err   = Error::Ok;
+
+        // Single-block step-ISR bitmap path for 1-bit Raster1 and single-power
+        // Raster8 / RasterRle ops: one planner block per chunk instead of one
+        // per pixel run, so high-speed rastering isn't bounded by planner_blocks.
+        int32_t singleS = 0;
+        if (singlePowerRasterS(in, rasterSMin, rasterSMax, singleS)) {
+            if (singleS == 0) {
+                float x = gc_state.position[X_AXIS];
+                float y = gc_state.position[Y_AXIS];
+                if (axis == X_AXIS) {
+                    x += pitch * in.length;
+                } else {
+                    y += pitch * in.length;
+                }
+                return move(x, y, false, 0.0f);
+            }
+
+            Error err = Error::Ok;
+            forEachRasterBitmapChunk(in, RasterSlotMaxPixels, [&](const uint8_t* bits, uint32_t pixels) -> bool {
+                float x = gc_state.position[X_AXIS];
+                float y = gc_state.position[Y_AXIS];
+                if (axis == X_AXIS) {
+                    x += pitch * pixels;
+                } else {
+                    y += pitch * pixels;
+                }
+
+                uint8_t slotId = 0;
+                if (!state_is(State::CheckMode)) {
+                    // Wait for a free bitmap slot if planner_blocks exceeds RasterPoolSlots.
+                    while ((slotId = rasterPool().tryAcquire()) == 0) {
+                        if (sys.abort()) {
+                            err = Error::Reset;
+                            return false;
+                        }
+                        protocol_auto_cycle_start();
+                        protocol_execute_realtime();
+                    }
+                    auto* slot        = rasterPool().slot(slotId);
+                    slot->pixel_count = pixels;
+                    memcpy(slot->bits, bits, (pixels + 7) / 8);
+                }
+
+                err = move(x, y, false, float(singleS), slotId);
+                return err == Error::Ok;
+            });
+            return err;
+        }
+
+        // Multi-level grayscale fallback: one planner block per equal-power run.
+        Error err = Error::Ok;
         rasterRuns(in, rasterSMin, rasterSMax, [&](uint32_t pixels, int32_t s) {
             if (err != Error::Ok) {
                 return;

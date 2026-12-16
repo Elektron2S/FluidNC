@@ -15,6 +15,7 @@
 #include "StepperPrivate.h"
 #include "Planner.h"
 #include "Protocol.h"
+#include "Bytecode/RasterStream.h"
 #include <cmath>
 
 using namespace Stepper;
@@ -30,8 +31,10 @@ static bool awake = false;
 struct st_block_t {
     uint32_t steps[MAX_N_AXIS];
     uint32_t step_event_count;
+    uint32_t raster_total_steps;    // Unshifted motor step count for step-ISR raster pixel mapping
     AxisMask direction_bits;
     bool     is_pwm_rate_adjusted;  // Tracks motions that require constant laser power/rate
+    uint8_t  raster_slot;           // 1-based Bytecode::RasterPool slot ID (0 = none)
 };
 static volatile st_block_t* st_block_buffer = nullptr;
 
@@ -74,6 +77,9 @@ typedef struct {
     uint8_t              exec_block_index;  // Tracks the current st_block index. Change indicates new block.
     volatile st_block_t* exec_block;        // Pointer to the block data for the segment being executed
     volatile segment_t*  exec_segment;      // Pointer to the segment being executed
+
+    Bytecode::RasterStepper raster;           // Per-step bitmap tracker for single-block FLB raster moves
+    uint32_t                raster_dev_speed; // Cached segment spindle_dev_speed for ISR raster firing
 } stepper_t;
 static stepper_t st;
 
@@ -200,8 +206,17 @@ bool IRAM_ATTR Stepper::pulse_func() {
     }
     auto n_axis = Axes::_numberAxis;
 
+    bool stepped = (st.step_outbits != 0);
     Stepping::step(st.step_outbits, st.dir_outbits);
     st.step_outbits = 0;
+
+    // Advance single-block raster bitmap on each physical motor step (AMASS-independent).
+    if (stepped && st.raster.active) {
+        bool new_on = false;
+        if (st.raster.onStep(new_on) && spindle_isr_speed_fn) {
+            spindle_isr_speed_fn(spindle, new_on ? st.raster_dev_speed : 0);
+        }
+    }
 
     // If there is no step segment, attempt to pop one from the stepper buffer
     if (st.exec_segment == NULL) {
@@ -215,11 +230,25 @@ bool IRAM_ATTR Stepper::pulse_func() {
             // If the new segment starts a new planner block, initialize stepper variables and counters.
             // NOTE: When the segment data index changes, this indicates a new planner block.
             if (st.exec_block_index != st.exec_segment->st_block_index) {
+                if (st.exec_block != NULL && st.exec_block->raster_slot != 0) {
+                    Bytecode::rasterPool().release(st.exec_block->raster_slot);
+                    st.exec_block->raster_slot = 0;
+                }
                 st.exec_block_index = st.exec_segment->st_block_index;
                 st.exec_block       = &st_block_buffer[st.exec_block_index];
                 // Initialize Bresenham line and distance counters
                 for (axis_t axis = X_AXIS; axis < n_axis; axis++) {
                     st.counter[axis] = st.exec_block->step_event_count >> 1;
+                }
+                if (st.exec_block->raster_slot != 0) {
+                    auto* slot = Bytecode::rasterPool().slot(st.exec_block->raster_slot);
+                    if (slot) {
+                        st.raster.start(slot->bits, slot->pixel_count, st.exec_block->raster_total_steps);
+                    } else {
+                        st.raster.clear();
+                    }
+                } else {
+                    st.raster.clear();
                 }
             }
 
@@ -228,16 +257,25 @@ bool IRAM_ATTR Stepper::pulse_func() {
             for (axis_t axis = X_AXIS; axis < n_axis; axis++) {
                 st.steps[axis] = st.exec_block->steps[axis] >> st.exec_segment->amass_level;
             }
+            st.raster_dev_speed = st.exec_segment->spindle_dev_speed;
             // Set real-time spindle output as segment is loaded, just prior to the first step.
             if (spindle_isr_speed_fn) {
-                spindle_isr_speed_fn(spindle, st.exec_segment->spindle_dev_speed);
+                uint32_t dev_speed = st.raster.active ? (st.raster.last_on ? st.exec_segment->spindle_dev_speed : 0)
+                                                      : st.exec_segment->spindle_dev_speed;
+                spindle_isr_speed_fn(spindle, dev_speed);
             }
         } else {
             // Segment buffer empty. Shutdown.
             stop_stepping();
+            if (st.exec_block != NULL && st.exec_block->raster_slot != 0) {
+                Bytecode::rasterPool().release(st.exec_block->raster_slot);
+                st.exec_block->raster_slot = 0;
+            }
+            bool was_raster = st.raster.active;
+            st.raster.clear();
             if (!state_is(State::Jog)) {  // added to prevent ... jog after probing crash
-                // Ensure pwm is set properly upon completion of rate-controlled motion.
-                if (st.exec_block != NULL && st.exec_block->is_pwm_rate_adjusted) {
+                // Ensure pwm is set properly upon completion of rate-controlled or raster motion.
+                if (st.exec_block != NULL && (st.exec_block->is_pwm_rate_adjusted || was_raster)) {
                     if (spindle_isr_speed_fn) {
                         spindle_isr_speed_fn(spindle, 0);
                     }
@@ -303,6 +341,7 @@ void Stepper::reset() {
     // Initialize stepper algorithm variables.
     memset(&prep, 0, sizeof(st_prep_t));
     memset(&st, 0, sizeof(stepper_t));
+    Bytecode::rasterPool().reset();
     st.exec_segment     = NULL;
     pl_block            = NULL;  // Planner block pointer used by segment buffer
     segment_buffer_tail = 0;
@@ -420,7 +459,10 @@ void Stepper::prep_buffer() {
                 for (axis_t axis = X_AXIS; axis < n_axis; axis++) {
                     st_prep_block->steps[axis] = pl_block->steps[axis] << maxAmassLevel;
                 }
-                st_prep_block->step_event_count = pl_block->step_event_count << maxAmassLevel;
+                st_prep_block->step_event_count   = pl_block->step_event_count << maxAmassLevel;
+                st_prep_block->raster_slot        = pl_block->raster_slot;
+                st_prep_block->raster_total_steps = pl_block->step_event_count;
+                pl_block->raster_slot             = 0;
 
                 // Initialize segment buffer data for generating the segments.
                 prep.steps_remaining  = (float)pl_block->step_event_count;

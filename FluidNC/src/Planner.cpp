@@ -344,6 +344,10 @@ bool plan_buffer_line(float* target, plan_line_data_t* pl_data) {
         return false;
     }
 
+    // Transfer ownership of any step-ISR raster bitmap slot to the buffered block.
+    block->raster_slot   = pl_data->raster_slot;
+    pl_data->raster_slot = 0;
+
     // Calculate the unit vector of the line move and the block maximum feed rate and acceleration scaled
     // down such that no individual axes maximum values are exceeded with respect to the line direction.
     // NOTE: This calculation assumes all axes are orthogonal (Cartesian) and works with ABC-axes,
